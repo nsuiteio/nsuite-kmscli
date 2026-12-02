@@ -25,11 +25,21 @@ var (
 var svc *kms.Client
 var topts *bind.TransactOpts
 
+// requireIntegration は実AWS(KEYID)が設定されていない場合に結合テストをスキップする
+func requireIntegration(t *testing.T) {
+	t.Helper()
+	if keyID == "" {
+		t.Skip("KEYID is not set; skipping integration test")
+	}
+}
+
 func TestFrom(t *testing.T) {
+	requireIntegration(t)
 	fmt.Println(topts.From.String())
 }
 
 func TestCreateSigner(t *testing.T) {
+	requireIntegration(t)
 	if os.Getenv("CREATE") == "" {
 		t.Skip()
 	}
@@ -43,6 +53,7 @@ func TestCreateSigner(t *testing.T) {
 }
 
 func TestSetAlias(t *testing.T) {
+	requireIntegration(t)
 	ctx := context.Background()
 
 	s, err := NewSigner(ctx, svc, keyID, chainID)
@@ -57,6 +68,7 @@ func TestSetAlias(t *testing.T) {
 }
 
 func TestSendEther(t *testing.T) {
+	requireIntegration(t)
 	topts.GasPrice, _ = new(big.Int).SetString("1000000000", 10)
 	topts.Context = context.Background()
 
@@ -72,6 +84,7 @@ func TestSendEther(t *testing.T) {
 }
 
 func TestEthereumSign(t *testing.T) {
+	requireIntegration(t)
 	ctx := context.Background()
 
 	s, err := NewSigner(ctx, svc, keyID, chainID)
@@ -97,14 +110,17 @@ func TestEthereumSign(t *testing.T) {
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 
-	cfg, err := config.LoadDefaultConfig(context.Background())
-	if err != nil {
-		panic(err)
-	}
-	svc = kms.NewFromConfig(cfg)
-	topts, err = NewKMSTransactor(ctx, svc, keyID, chainID)
-	if err != nil {
-		panic(err)
+	// KEYID 未設定時は実AWSに接続せず、単体テストだけを実行する
+	if keyID != "" {
+		cfg, err := config.LoadDefaultConfig(context.Background())
+		if err != nil {
+			panic(err)
+		}
+		svc = kms.NewFromConfig(cfg)
+		topts, err = NewKMSTransactor(ctx, svc, keyID, chainID)
+		if err != nil {
+			panic(err)
+		}
 	}
 
 	status := m.Run()
