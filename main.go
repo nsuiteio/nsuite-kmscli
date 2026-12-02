@@ -143,18 +143,31 @@ func List(ctx context.Context, svc *kms.Client, flagTags bool) (err error) {
 	return
 }
 
-func AddTag(ctx context.Context, svc *kms.Client, keyID, tagKey, tagValue string) (err error) {
+// AddTags は複数のタグを1回の TagResource でまとめて付与する（一部だけ付く状態を作らない）
+func AddTags(ctx context.Context, svc *kms.Client, keyID string, tags []kmstypes.Tag) (err error) {
 	in := &kms.TagResourceInput{
 		KeyId: aws.String(keyID),
-		Tags: []kmstypes.Tag{
-			{
-				TagKey:   aws.String(tagKey),
-				TagValue: aws.String(tagValue),
-			},
-		},
+		Tags:  tags,
 	}
 	_, err = svc.TagResource(ctx, in)
 	return
+}
+
+// parseTags は add-tags の引数 "name:value" を解釈する。
+// 最初のコロンで分割するため、値にはコロンを含められる。
+func parseTags(args []string) ([]kmstypes.Tag, error) {
+	tags := make([]kmstypes.Tag, 0, len(args))
+	for _, arg := range args {
+		name, value, found := strings.Cut(arg, ":")
+		if !found || name == "" {
+			return nil, fmt.Errorf("invalid tag %q: must be name:value", arg)
+		}
+		tags = append(tags, kmstypes.Tag{
+			TagKey:   aws.String(name),
+			TagValue: aws.String(value),
+		})
+	}
+	return tags, nil
 }
 
 func New(ctx context.Context, svc *kms.Client) (err error) {
@@ -232,10 +245,14 @@ func main() {
 		}
 		keyID := os.Args[2]
 
-		for _, arg := range os.Args[3:] {
-			parts := strings.Split(arg, ":")
-			err = AddTag(ctx, svc, keyID, parts[0], parts[1])
+		// APIを呼ぶ前に全引数を検証する
+		tags, parseErr := parseTags(os.Args[3:])
+		if parseErr != nil {
+			fmt.Fprintln(os.Stderr, parseErr)
+			command.Usage()
+			os.Exit(1)
 		}
+		err = AddTags(ctx, svc, keyID, tags)
 	case "show-address":
 		if len(os.Args) != 3 {
 			command.Usage()
