@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	kmstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
+	"github.com/aws/smithy-go"
 	"github.com/doublejumptokyo/nsuite-kmscli/awseoa"
 	"github.com/doublejumptokyo/nsuite-kmscli/kmsutil"
 )
@@ -95,7 +98,7 @@ func usage(name string, commandList []*flag.FlagSet) {
 	fmt.Println(buffer.String())
 }
 
-func List(ctx context.Context, svc *kms.Client, flagTags bool) (err error) {
+func List(ctx context.Context, svc *kms.Client, flagTags bool, out, errOut io.Writer) (err error) {
 
 	var aliases []kmstypes.AliasListEntry
 	in := &kms.ListAliasesInput{}
@@ -111,6 +114,7 @@ func List(ctx context.Context, svc *kms.Client, flagTags bool) (err error) {
 		in.Marker = out.NextMarker
 	}
 
+	unreadable := 0
 	for _, a := range aliases {
 		alias := "None"
 		if a.AliasName != nil {
@@ -126,21 +130,51 @@ func List(ctx context.Context, svc *kms.Client, flagTags bool) (err error) {
 		}
 
 		tags := ""
-		if flagTags {
-			in := &kms.ListResourceTagsInput{KeyId: a.TargetKeyId}
-			out, err := svc.ListResourceTags(ctx, in)
+		// 鍵に紐づかないエイリアスはタグを持たないので問い合わせない
+		if flagTags && a.TargetKeyId != nil {
+			tags, err = keyTags(ctx, svc, *a.TargetKeyId)
 			if err != nil {
-				return err
-			}
-
-			for _, t := range out.Tags {
-				tags += *t.TagKey + ":" + *t.TagValue + "\t"
+				// タグは補足情報なので、1件読めなくても一覧は最後まで出す
+				tags = "(tags unavailable: " + apiErrorCode(err) + ")"
+				unreadable++
 			}
 		}
 
-		fmt.Println(alias, keyID, tags)
+		if _, err := fmt.Fprintln(out, alias, keyID, tags); err != nil {
+			return err
+		}
 	}
-	return
+
+	if unreadable > 0 {
+		if _, err := fmt.Fprintf(errOut, "warning: could not read tags for %d key(s)\n", unreadable); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keyTags は鍵のタグを "name:value\t" の連結で返す
+func keyTags(ctx context.Context, svc *kms.Client, keyID string) (string, error) {
+	in := &kms.ListResourceTagsInput{KeyId: aws.String(keyID)}
+	out, err := svc.ListResourceTags(ctx, in)
+	if err != nil {
+		return "", err
+	}
+
+	var b strings.Builder
+	for _, t := range out.Tags {
+		b.WriteString(aws.ToString(t.TagKey) + ":" + aws.ToString(t.TagValue) + "\t")
+	}
+	return b.String(), nil
+}
+
+// apiErrorCode は AWS API エラーならエラーコード（例: AccessDeniedException）を、それ以外はメッセージを返す
+func apiErrorCode(err error) string {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.ErrorCode()
+	}
+	return err.Error()
 }
 
 // AddTags は複数のタグを1回の TagResource でまとめて付与する（一部だけ付く状態を作らない）
@@ -231,7 +265,7 @@ func main() {
 			command.Usage()
 			os.Exit(1)
 		}
-		err = List(ctx, svc, flagTags)
+		err = List(ctx, svc, flagTags, os.Stdout, os.Stderr)
 	case "new":
 		if len(os.Args) > 2 {
 			command.Usage()
