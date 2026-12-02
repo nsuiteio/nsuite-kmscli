@@ -24,8 +24,30 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
-      - name: Build 
+      - name: Build
+        if: runner.os != 'macOS'
         run: go build
+
+      # macOS は Intel と Apple Silicon の両方で動く1つのバイナリにする
+      - name: Build (macOS universal)
+        if: runner.os == 'macOS'
+        env:
+          CGO_ENABLED: "1"
+          # 未指定だとランナーの macOS バージョンが動作下限になるため、cgo 部分も含めて下限を固定する
+          # （MACOSX_DEPLOYMENT_TARGET は Go のビルドキャッシュのキーに入らないので CGO_*FLAGS で指定する）
+          CGO_CFLAGS: -O2 -g -mmacosx-version-min=11.0
+          CGO_LDFLAGS: -mmacosx-version-min=11.0
+        run: |
+          GOARCH=amd64 go build -o build-amd64/nsuite-kmscli
+          GOARCH=arm64 go build -o build-arm64/nsuite-kmscli
+          lipo -create -output nsuite-kmscli build-amd64/nsuite-kmscli build-arm64/nsuite-kmscli
+          lipo -archs nsuite-kmscli
+          test "$(lipo -archs nsuite-kmscli)" = "x86_64 arm64"
+          otool -l nsuite-kmscli | grep minos
+          if otool -l nsuite-kmscli | grep minos | grep -v -q " 11.0$"; then
+            echo "unexpected minimum macOS version" >&2
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
