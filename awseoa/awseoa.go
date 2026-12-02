@@ -82,14 +82,23 @@ func CreateSigner(ctx context.Context, svc *kms.Client, chainID *big.Int) (*Sign
 	if err != nil {
 		return nil, err
 	}
+	// 鍵は作成済みなので、以降の失敗では必ず鍵IDをエラーに含める（IDが分からない鍵を残さない）
 	id := *out.KeyMetadata.KeyId
-	s, err := NewSigner(ctx, svc, id, chainID)
+	s := &Signer{Client: svc, ID: id, pubkey: nil, chainID: chainID}
+
+	pub, err := s.Pubkey(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("key %s was created, but getting its public key failed: %w", id, err)
+	}
+	addr, err := publicKeyBytesToAddress(pub)
+	if err != nil {
+		return nil, fmt.Errorf("key %s was created, but deriving its address failed: %w", id, err)
 	}
 
-	err = s.SetAlias(ctx, s.Address(ctx).String())
-	return s, err
+	if err := s.SetAlias(ctx, addr.String()); err != nil {
+		return s, fmt.Errorf("key %s was created, but setting alias %s failed: %w", id, addr.String(), err)
+	}
+	return s, nil
 }
 
 func (s Signer) Address(ctx context.Context) common.Address {
@@ -111,8 +120,9 @@ func (s Signer) SetAlias(ctx context.Context, alias string) error {
 	in.TargetKeyId = aws.String(s.ID)
 	_, err := s.Client.CreateAlias(ctx, in)
 	if err != nil {
-		e := errors.New("AlreadyExistsException")
-		if errors.As(err, (interface{})(&e)) {
+		// 同名エイリアスが既にある場合だけを成功扱いにする（権限不足などは呼び出し元へ返す）
+		var alreadyExists *kmstypes.AlreadyExistsException
+		if errors.As(err, &alreadyExists) {
 			return nil
 		}
 		return err
